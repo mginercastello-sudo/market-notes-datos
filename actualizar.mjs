@@ -1,6 +1,6 @@
 // Descarga los cierres semanales de cinco años (paisaje) y el último cierre diario (cinta), y escribe mercados.json.
 // Si falla un solo mercado, no escribe nada: la web sigue con los datos anteriores.
-import { writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 
 const MARKETS = {
     "EUR/USD": "EURUSD=X", "Brent": "BZ=F", "Euro Stoxx 50": "^STOXX50E", "IBEX 35": "^IBEX", "Oro": "GC=F",
@@ -38,12 +38,22 @@ for (const [name, symbol] of Object.entries(MARKETS)) {
 // cinta: último día ya cerrado de cada mercado y su variación frente al cierre anterior
 const ORDER = ["IBEX 35", "Euro Stoxx 50", "DAX", "S&P 500", "Nasdaq 100", "EUR/USD", "Brent", "Oro", "Bitcoin"]
 const today = new Date().toISOString().slice(0, 10), closes = []
+// Brent: se usa un contrato concreto, porque BZ=F cambia de mes a final de mes y mezcla dos precios.
+// El contrato que vence al final de un mes es el de dos meses después (en diciembre, el de febrero).
+const brent = (now = new Date()) => {
+    const m = now.getUTCMonth() + 2
+    return `BZ${"FGHJKMNQUVXZ"[m % 12]}${String(now.getUTCFullYear() + Math.floor(m / 12)).slice(2)}.NYM`
+}
+const saved = existsSync("mercados.json") ? JSON.parse(readFileSync("mercados.json", "utf8")).closes || [] : []
 for (const name of ORDER) {
     const days = new Map()
-    for (const [t, v] of await download(MARKETS[name], "1mo", "1d")) days.set(new Date(t * 1000).toISOString().slice(0, 10), v)
+    for (const [t, v] of await download(name === "Brent" ? brent() : MARKETS[name], "1mo", "1d")) days.set(new Date(t * 1000).toISOString().slice(0, 10), v)
     const done = [...days].filter(([d]) => d < today), [prev, last] = done.slice(-2)
     if (!last) throw new Error(`${name}: sin cierres diarios`)
     if (Date.now() - Date.parse(last[0]) > 8 * 864e5) throw new Error(`${name}: cierre antiguo`)
+    // si Yahoo deja de dar el último cierre, se conserva el guardado en vez de retroceder
+    const old = saved.find((c) => c.name === name)
+    if (old?.date > last[0]) { closes.push(old); continue }
     closes.push({ name, value: +last[1].toFixed(last[1] < 10 ? 4 : 2), change: +((last[1] / prev[1] - 1) * 100).toFixed(2), date: last[0] })
 }
 // la fecha es la de la descarga
