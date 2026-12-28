@@ -1,7 +1,12 @@
 name: Actualizar mercados
 on:
   schedule:
-    - cron: "17 5 * * 2-6" # de martes a sábado, con el día anterior ya cerrado
+    # GitHub usa la hora UTC: por eso hay una línea para el invierno y otra para el verano
+    - cron: "17 5 * * 2-6" # de martes a sábado por la mañana, con el día anterior ya cerrado
+    - cron: "30 17 * 1-3,11,12 1-5" # 18:30 en España (invierno): cierres europeos
+    - cron: "30 16 * 4-10 1-5" # 18:30 en España (verano)
+    - cron: "30 21 * 1-3,11,12 1-5" # 22:30 en España (invierno): cierres de Estados Unidos
+    - cron: "30 20 * 4-10 1-5" # 22:30 en España (verano)
   workflow_dispatch:
 permissions:
   contents: write
