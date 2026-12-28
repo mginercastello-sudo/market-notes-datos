@@ -17,7 +17,8 @@ async function download(symbol, range = "5y", interval = "1wk") {
             const res = await fetch(url, { headers: { "user-agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(15000) })
             if (!res.ok) throw new Error("respuesta " + res.status)
             const r = (await res.json()).chart.result[0]
-            return r.timestamp.map((t, k) => [t, r.indicators.quote[0].close[k]]).filter(([, v]) => v > 0)
+            const all = r.timestamp.map((t, k) => [t, r.indicators.quote[0].close[k]])
+            return Object.assign(all.filter(([, v]) => v > 0), { all, meta: r.meta })
         } catch (e) { error = e }
     }
     throw new Error(`${symbol}: ${error.message}`)
@@ -37,7 +38,10 @@ for (const [name, symbol] of Object.entries(MARKETS)) {
 }
 // cinta: último día ya cerrado de cada mercado y su variación frente al cierre anterior
 const ORDER = ["IBEX 35", "Euro Stoxx 50", "DAX", "S&P 500", "Nasdaq 100", "EUR/USD", "Brent", "Oro", "Bitcoin"]
-const today = new Date().toISOString().slice(0, 10), closes = []
+const closes = []
+// Hora local de cada bolsa (en minutos) desde la que el día cuenta como cerrado, con margen para el dato final.
+// Divisas, materias primas y Bitcoin no están aquí: su día se da por cerrado al empezar el siguiente.
+const CLOSED = { "IBEX 35": 18 * 60, "Euro Stoxx 50": 18 * 60, "DAX": 18 * 60, "S&P 500": 16 * 60 + 20, "Nasdaq 100": 16 * 60 + 20 }
 // Brent: se usa un contrato concreto, porque BZ=F cambia de mes a final de mes y mezcla dos precios.
 // El contrato que vence al final de un mes es el de dos meses después (en diciembre, el de febrero).
 const brent = (now = new Date()) => {
@@ -46,13 +50,19 @@ const brent = (now = new Date()) => {
 }
 const saved = existsSync("mercados.json") ? JSON.parse(readFileSync("mercados.json", "utf8")).closes || [] : []
 for (const name of ORDER) {
-    const days = new Map()
-    for (const [t, v] of await download(name === "Brent" ? brent() : MARKETS[name], "1mo", "1d")) days.set(new Date(t * 1000).toISOString().slice(0, 10), v)
-    const done = [...days].filter(([d]) => d < today), [prev, last] = done.slice(-2)
+    const { all, meta } = await download(name === "Brent" ? brent() : MARKETS[name], "1mo", "1d")
+    const local = (t) => new Date((t + (meta.gmtoffset || 0)) * 1000).toISOString(), now = local(Date.now() / 1000)
+    const today = now.slice(0, 10), closedToday = +now.slice(11, 13) * 60 + +now.slice(14, 16) >= (CLOSED[name] ?? Infinity)
+    const old = saved.find((c) => c.name === name), days = new Map()
+    for (const [t, v] of all) if (v > 0 || !days.has(local(t).slice(0, 10))) days.set(local(t).slice(0, 10), v)
+    // a veces Yahoo deja vacío el último día aunque ya dé su precio de cierre, o vacía un día que ya estaba guardado
+    const live = meta.regularMarketTime ? local(meta.regularMarketTime).slice(0, 10) : ""
+    if (CLOSED[name] && days.has(live) && !(days.get(live) > 0) && meta.regularMarketPrice > 0) days.set(live, meta.regularMarketPrice)
+    if (old && days.has(old.date) && !(days.get(old.date) > 0)) days.set(old.date, old.value)
+    const done = [...days].filter(([d, v]) => v > 0 && (d < today || (d === today && closedToday))), [prev, last] = done.slice(-2)
     if (!last) throw new Error(`${name}: sin cierres diarios`)
     if (Date.now() - Date.parse(last[0]) > 8 * 864e5) throw new Error(`${name}: cierre antiguo`)
     // si Yahoo deja de dar el último cierre, se conserva el guardado en vez de retroceder
-    const old = saved.find((c) => c.name === name)
     if (old?.date > last[0]) { closes.push(old); continue }
     closes.push({ name, value: +last[1].toFixed(last[1] < 10 ? 4 : 2), change: +((last[1] / prev[1] - 1) * 100).toFixed(2), date: last[0] })
 }
